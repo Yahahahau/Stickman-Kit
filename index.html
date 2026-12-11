@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Stickman Kit - Demo</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#0b0d1e;color:#fff;font:14px system-ui,sans-serif;
+    touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+  canvas{position:fixed;inset:0;display:block}
+  #top{position:fixed;left:10px;top:8px;right:10px;display:flex;gap:8px;align-items:center;pointer-events:none}
+  #top h1{margin:0;font-size:16px;font-weight:900;letter-spacing:.5px;text-shadow:0 2px 0 #000}
+  #top .hint{opacity:.7;font-size:12px}
+  #top .sp{flex:1}
+  .btn{pointer-events:auto;background:#1c2150;color:#fff;border:1px solid #3a4290;border-radius:10px;padding:7px 10px;
+    font:700 13px system-ui;cursor:pointer}
+  .btn:active,.btn.on{background:#3a4290}
+  #panel{position:fixed;right:10px;top:46px;width:min(300px,calc(100vw - 20px));max-height:calc(100% - 190px);overflow:auto;
+    background:#12163acc;backdrop-filter:blur(6px);border:1px solid #3a4290;border-radius:14px;padding:10px;display:none}
+  #panel.open{display:block}
+  #panel h3{margin:8px 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:1px;opacity:.7}
+  #panel .row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+  #panel .row span{min-width:84px;text-align:center;font-weight:700}
+  #panel select{background:#1c2150;color:#fff;border:1px solid #3a4290;border-radius:8px;padding:6px;font:13px system-ui;flex:1}
+  #pad{position:fixed;left:0;right:0;bottom:0;padding:12px max(12px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));
+    display:flex;justify-content:space-between;pointer-events:none}
+  #pad>div{display:flex;gap:10px;align-items:flex-end}
+  .pb{pointer-events:auto;width:64px;height:64px;border-radius:50%;background:#ffffff1a;border:2px solid #ffffff40;color:#fff;
+    font:900 13px system-ui;display:flex;align-items:center;justify-content:center;touch-action:none}
+  .pb.on{background:#ffffff40}
+  .pb.big{width:76px;height:76px}
+  #msg{position:fixed;left:50%;top:44px;transform:translateX(-50%);background:#000a;padding:6px 12px;border-radius:10px;font-size:12px;opacity:0;transition:opacity .3s;pointer-events:none;white-space:nowrap}
+  @media (hover:hover) and (pointer:fine){#pad{display:none}}
+  @media (max-width:460px){.pb{width:54px;height:54px;font-size:11px}.pb.big{width:62px;height:62px}#pad>div{gap:6px}}
+  @media (max-height:420px){.pb{width:52px;height:52px}.pb.big{width:60px;height:60px}#panel{max-height:calc(100% - 60px)}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="top">
+  <h1>STICKMAN KIT</h1><span class="hint" id="hint">Tap the world to drop a bomb</span>
+  <span class="sp"></span>
+  <button class="btn" id="tools">Tools</button>
+</div>
+<div id="msg"></div>
+<div id="panel">
+  <h3>Your stickman</h3>
+  <div class="row"><button class="btn" data-a="hat-">&lt;</button><span id="hatN">none</span><button class="btn" data-a="hat+">&gt;</button><button class="btn" data-a="color">Color</button></div>
+  <div class="row" style="margin-top:6px"><button class="btn" data-a="face-">&lt;</button><span id="faceN">normal</span><button class="btn" data-a="face+">&gt;</button><button class="btn" data-a="dance">Dance</button></div>
+  <h3>Actions</h3>
+  <div class="row">
+    <button class="btn" data-a="ragme">Ragdoll me</button>
+    <button class="btn" data-a="bomb">Hold bomb</button>
+    <button class="btn" data-a="freeze">Freeze bots</button>
+    <button class="btn" data-a="shield">Shield</button>
+    <button class="btn" data-a="boom">Explode near</button>
+    <button class="btn" data-a="kill">Kill a bot</button>
+    <button class="btn" data-a="spawn">Add 5 bots</button>
+    <button class="btn" data-a="clear">Reset</button>
+  </div>
+  <h3>Sound board</h3>
+  <div class="row"><select id="sndSel"></select><button class="btn" data-a="play">Play</button></div>
+  <h3>Settings</h3>
+  <div class="row">
+    <button class="btn on" data-a="gore" id="goreB">Splatter: on</button>
+    <button class="btn on" data-a="memes" id="memeB">Meme screams: on</button>
+    <button class="btn" data-a="mute" id="muteB">Mute</button>
+    <button class="btn" data-a="zoom">Zoom</button>
+  </div>
+</div>
+<div id="pad">
+  <div><div class="pb big" id="bL">&#9664;</div><div class="pb big" id="bR">&#9654;</div></div>
+  <div><div class="pb" id="bP">PUSH</div><div class="pb" id="bD">DASH</div><div class="pb big" id="bJ">JUMP</div></div>
+</div>
+<script src="stickman-kit.js"></script>
+<script>
+(function(){
+'use strict';
+const SK = StickmanKit;
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const audio = new SK.Audio({ base: 'snd/' });
+const input = new SK.Input({ onFirstInput: () => audio.unlock() });
+const cam = new SK.Camera({ zoom: 1.2 });
+let zoomMul = 1, view = { w: innerWidth, h: innerHeight, dpr: 1 };
+function baseZoom(){ return Math.max(0.7, Math.min(1.5, Math.min(view.w / 560, view.h / 430))); }
+view = SK.fitCanvas(cv, { onResize: v => { view = v; cam.zoom = baseZoom() * zoomMul; } });
+
+const WIDTH = 2600;
+let scene, me;
+const COLORS = ['#ffe14d', '#7dffb0', '#7dd3ff', '#ff8fb0', '#ffb34d', '#c79bff', '#ffffff'];
+let colorI = 0, hatI = 4, faceI = 0;
+
+function build(){
+  scene = new SK.Scene({
+    width: WIDTH, audio, killY: 1300,
+    platforms: [
+      { x: 0, y: 600, w: 900, h: 700, solid: true },
+      { x: 1040, y: 600, w: 700, h: 700, solid: true },
+      { x: 1880, y: 560, w: 720, h: 740, solid: true },
+      { x: 220, y: 470, w: 180, h: 14 },
+      { x: 520, y: 380, w: 160, h: 14 },
+      { x: 890, y: 470, w: 160, h: 14, move: { dx: 0, dy: 70, speed: 1.4 } },
+      { x: 1240, y: 460, w: 200, h: 14 },
+      { x: 1500, y: 360, w: 200, h: 14, move: { dx: 140, speed: 0.9 } },
+      { x: 2060, y: 430, w: 220, h: 14 },
+      { x: 1300, y: 520, w: 60, h: 80, solid: true },
+    ],
+  });
+  scene.onDeath = s => { if (s === me) setTimeout(respawnMe, 1600); };
+  me = scene.add({ x: 300, y: 600, player: true, name: 'YOU', color: COLORS[colorI], hat: SK.HATS[hatI], face: SK.FACES[faceI] });
+  for (let i = 0; i < 8; i++) addBot();
+  cam.follow(me.x, me.y, 0, true);
+}
+function respawnMe(){
+  const n = scene.add({ x: 300, y: 300, player: true, name: 'YOU', color: COLORS[colorI], hat: SK.HATS[hatI], face: SK.FACES[faceI] });
+  me = n; scene.puff(n.x, n.y, 10);
+}
+const LINES = ['hi!', 'lol', 'nooo', 'wheee', 'oof', 'catch me', 'bruh', 'help'];
+function addBot(x){
+  const b = scene.add({ x: x == null ? 150 + Math.random() * (WIDTH - 300) : x, y: 200, hat: SK.HATS[(Math.random() * SK.HATS.length) | 0], face: SK.FACES[(Math.random() * SK.FACES.length) | 0], name: 'Bot', showName: false });
+  b.ai = { t: 0, dir: Math.random() < 0.5 ? -1 : 1 };
+  b.speed = 0.7 + Math.random() * 0.4;
+  return b;
+}
+function botAI(b, dt){
+  const ai = b.ai; ai.t -= dt;
+  if (ai.t <= 0) {
+    ai.t = 0.6 + Math.random() * 1.8;
+    const r = Math.random();
+    ai.dir = r < 0.2 ? 0 : (r < 0.6 ? -1 : 1);
+    if (Math.random() < 0.08) b.say(LINES[(Math.random() * LINES.length) | 0]);
+    if (Math.random() < 0.06) b.dance = 2;
+  }
+  // don't walk into the pit too often
+  const ahead = b.x + ai.dir * 40, ground = scene.platforms.some(p => p.solid && ahead > p.x && ahead < p.x + p.w);
+  if (b.onGround && !ground && Math.random() < 0.9) ai.dir = -ai.dir;
+  if (b.x < 60) ai.dir = 1; if (b.x > WIDTH - 60) ai.dir = -1;
+  b.input.dir = b.dance > 0 ? 0 : ai.dir;
+  if (b.onGround && Math.random() < 0.012) b.input.jump = true;
+  if (Math.random() < 0.004) b.input.dash = true;
+  if (me.alive && Math.abs(me.x - b.x) < 40 && Math.abs(me.y - b.y) < 30 && Math.random() < 0.01) { b.face = Math.sign(me.x - b.x) || 1; b.input.push = true; }
+}
+
+/* ---- tools panel ---- */
+const $ = id => document.getElementById(id);
+const sel = $('sndSel');
+for (const k in SK.SOUNDS) { const o = document.createElement('option'); o.value = k; o.textContent = k + ' (' + SK.SOUNDS[k].length + ')'; sel.appendChild(o); }
+let msgT = 0;
+function msg(t){ const m = $('msg'); m.textContent = t; m.style.opacity = 1; clearTimeout(msgT); msgT = setTimeout(() => m.style.opacity = 0, 1600); }
+$('tools').addEventListener('click', () => { audio.unlock(); $('panel').classList.toggle('open'); $('tools').classList.toggle('on'); });
+function bots(){ return scene.sticks.filter(s => s.alive && !s.player); }
+function nearestBot(){ let b = null, d = 1e9; for (const s of bots()) { const k = Math.abs(s.x - me.x); if (k < d) { d = k; b = s; } } return b; }
+$('panel').addEventListener('click', ev => {
+  const a = ev.target.dataset && ev.target.dataset.a; if (!a) return;
+  audio.unlock();
+  const pl = me;
+  switch (a) {
+    case 'hat+': case 'hat-': hatI = (hatI + (a === 'hat+' ? 1 : SK.HATS.length - 1)) % SK.HATS.length; pl.hat = SK.HATS[hatI]; $('hatN').textContent = pl.hat; break;
+    case 'face+': case 'face-': faceI = (faceI + (a === 'face+' ? 1 : SK.FACES.length - 1)) % SK.FACES.length; pl.mood = SK.FACES[faceI]; $('faceN').textContent = pl.mood; break;
+    case 'color': colorI = (colorI + 1) % COLORS.length; pl.color = COLORS[colorI]; break;
+    case 'dance': pl.dance = 3; break;
+    case 'ragme': pl.ragdoll(1.4, (Math.random() < 0.5 ? -1 : 1) * 300, -500); audio.hurt(pl.x, true); break;
+    case 'bomb': pl.bomb = pl.bomb ? null : { fuse: 8, max: 8 }; break;
+    case 'freeze': for (const b of bots()) if (Math.abs(b.x - pl.x) < 400) b.freeze(4, pl.x); break;
+    case 'shield': pl.shield = 6; audio.item(); break;
+    case 'boom': { const b = nearestBot(); if (b) scene.explode(b.x, b.y - 25, { radius: 170 }); break; }
+    case 'kill': { const b = nearestBot(); if (b) b.kill((Math.random() < 0.5 ? -1 : 1) * 300, -420); break; }
+    case 'spawn': for (let i = 0; i < 5; i++) addBot(pl.x + (Math.random() * 600 - 300)); msg(bots().length + ' bots'); break;
+    case 'clear': build(); break;
+    case 'play': audio.play(sel.value, { vol: 0.9 }) || msg('Sounds still loading...'); break;
+    case 'gore': scene.splatter = !scene.splatter; ev.target.textContent = 'Splatter: ' + (scene.splatter ? 'on' : 'off'); ev.target.classList.toggle('on', scene.splatter); break;
+    case 'memes': audio.memes = !audio.memes; ev.target.textContent = 'Meme screams: ' + (audio.memes ? 'on' : 'off'); ev.target.classList.toggle('on', audio.memes); break;
+    case 'mute': audio.muted = !audio.muted; ev.target.classList.toggle('on', audio.muted); ev.target.textContent = audio.muted ? 'Muted' : 'Mute'; break;
+    case 'zoom': zoomMul = zoomMul >= 1.5 ? 0.6 : zoomMul + 0.3; cam.zoom = baseZoom() * zoomMul; msg('Zoom x' + zoomMul.toFixed(1)); break;
+  }
+});
+
+$('hatN').textContent = SK.HATS[hatI]; $('faceN').textContent = SK.FACES[faceI];
+
+/* ---- touch pad ---- */
+input.bind($('bL'), 'left'); input.bind($('bR'), 'right'); input.bind($('bJ'), 'jump'); input.bind($('bD'), 'dash'); input.bind($('bP'), 'push');
+
+/* ---- tap the world to drop a bomb ---- */
+cv.addEventListener('pointerdown', ev => {
+  audio.unlock();
+  const p = cam.screenToWorld(ev.clientX, ev.clientY, view.w, view.h);
+  scene.explode(p.x, p.y, { radius: 160, near: true });
+  $('hint').style.display = 'none';
+});
+
+/* ---- loop ---- */
+build();
+let last = performance.now();
+function frame(now){
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (me.alive) input.apply(me);
+  for (const b of scene.sticks) if (b.alive && b.ai) botAI(b, dt);
+  if (me.bomb) {
+    const was = me.bomb.fuse; me.bomb.fuse -= dt;
+    if (Math.floor(was * (was < 3 ? 4 : 1)) !== Math.floor(me.bomb.fuse * (me.bomb.fuse < 3 ? 4 : 1))) audio.tick(me.x, me.bomb.fuse, true);
+    if (me.bomb.fuse <= 0) { me.bomb = null; scene.explode(me.x, me.y - 25, { radius: 180 }); }
+  }
+  scene.update(dt);
+  if (bots().length < 3) addBot();
+  // keep the list from growing forever
+  scene.sticks = scene.sticks.filter(s => s.alive || s === me);
+  if (me.alive) cam.follow(me.x, me.y - 20, dt);
+  audio.listenerX = cam.x; audio.hearing = view.w / cam.zoom / 2;
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const g = ctx.createLinearGradient(0, 0, 0, cv.height);
+  g.addColorStop(0, '#141a44'); g.addColorStop(1, '#2a1f4f');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, cv.width, cv.height);
+  cam.apply(ctx, view.w, view.h, view.dpr, scene.shake);
+  scene.drawPlatforms(ctx);
+  scene.draw(ctx);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+window.__kit = { get scene(){ return scene }, get me(){ return me }, audio, cam };
+})();
+</script>
+</body>
+</html>
