@@ -1,5 +1,5 @@
 /*!
- * Stickman Kit v1.1.0
+ * Stickman Kit v1.2.0
  * Reusable stickman characters, animation, ragdolls, effects and sound for HTML5 canvas games.
  * Extracted from "Stickman Bomb" by Nooby4.
  *
@@ -46,6 +46,7 @@
     pushRange: 48,
     pushPower: 520,
     maxFall: 1500,
+    sneakSpeed: 0.42,
   };
 
   const HATS = ['none', 'top', 'cap', 'beanie', 'crown', 'party', 'cowboy', 'wizard', 'propeller', 'headphones', 'bow',
@@ -57,8 +58,31 @@
 
   /* Ragdoll rig: 11 points. 0 neck, 1 hip, 2-3 arm A, 4-5 arm B, 6-7 leg A, 8-9 leg B, 10 head */
   const RIG_LINKS = [[0, 1, 15], [0, 2, 9], [2, 3, 9], [0, 4, 9], [4, 5, 9], [1, 6, 11], [6, 7, 11], [1, 8, 11], [8, 9, 11],
-    [0, 10, 7.5], [10, 1, 21.5], [6, 8, 4], [3, 1, 9]];
+    [0, 10, 7.5], [10, 1, 21.5, 1], [6, 8, 4, 1], [3, 1, 9, 1]]; // 4th value 1 = soft link (only keeps points apart)
   const RIG_POSE = [[0, -37], [0, -22], [5, -30], [9, -24], [-4, -30], [-7, -23], [3, -12], [3, -1], [-3, -12], [-4, -1], [1, -44.5]];
+
+  /*
+   * Joint limits for the ragdoll. [parent, joint, [child points], min, max]
+   * Angle = direction(joint->child) minus direction(parent->joint), for a body facing right (+x).
+   * Negative = rotate toward the front/up, positive = toward the back. Mirrored for bodies facing left.
+   */
+  const RIG_JOINTS = [
+    [1, 0, [10], -0.75, 0.75],        // neck: head can nod, never folds back
+    [1, 0, [2, 3], -Math.PI, Math.PI], // shoulder A: free (muscle tone only)
+    [1, 0, [4, 5], -Math.PI, Math.PI], // shoulder B
+    [0, 2, [3], -2.6, 0.12],           // elbow A: bends forward only
+    [0, 4, [5], -2.6, 0.12],           // elbow B
+    [0, 1, [6, 7], -2.2, 0.75],        // hip A: leg swings forward a lot, back a little
+    [0, 1, [8, 9], -2.2, 0.75],        // hip B
+    [1, 6, [7], -0.28, 2.5],           // knee A: bends backward only
+    [1, 8, [9], -0.28, 2.5],           // knee B
+  ];
+  const wrapA = a => a - TAU * Math.round(a / TAU);
+  // rest angle of every joint, taken from the standing pose
+  for (const J of RIG_JOINTS) {
+    const P = RIG_POSE, a = P[J[0]], b = P[J[1]], c = P[J[2][0]];
+    J.push(wrapA(Math.atan2(c[1] - b[1], c[0] - b[0]) - Math.atan2(b[1] - a[1], b[0] - a[0])));
+  }
 
   /* ------------------------------------------------------------------ */
   /* Colour helpers                                                      */
@@ -342,7 +366,8 @@
       this.rag = 0; this.rg = null;
       this.text = ''; this.textT = 0;
       this.wt = Math.random() * 6; // walk-cycle phase
-      this.input = { dir: 0, jump: false, dash: false, push: false };
+      this.input = { dir: 0, jump: false, dash: false, push: false, sneak: false };
+      this.sneak = false; // tiptoe walk (set from input.sneak, or directly for bots)
       this.scene = null;
       this.speed = 1; this.jumpPower = 1;
       this.size = o.size || 1; // 0.4 .. 2.5 works well; scales the body, hitbox and ragdoll
@@ -404,24 +429,33 @@
 
   function rigKick(r, vx, vy, R) {
     const p = r.p, dt = 1 / 60;
+    r.sleep = false; r.still = 0;
     for (let j = 0; j < p.length; j += 4) { p[j + 2] -= vx * dt * (0.7 + R() * 0.6); p[j + 3] -= vy * dt * (0.7 + R() * 0.6); }
   }
 
-  /** One fixed step (1/60 s). When `e` is given the rig is pulled back to that live stickman so it stands up. */
+  /**
+   * One fixed step (1/60 s) of the ragdoll.
+   * When `e` is given the rig is a live character: its hip is pinned to `e` and muscles pull it back to standing.
+   * Without `e` it is a limp body that settles and then sleeps until something hits it.
+   */
   function rigStep(r, dt, e, scene) {
     const p = r.p, n = p.length >> 2, g = scene.gravity * 0.714 * dt * dt, s = r.s || 1;
+    if (!e && r.sleep) return;
     for (let j = 0; j < p.length; j += 4) {
       const x = p[j], y = p[j + 1], vx = (x - p[j + 2]) * 0.993, vy = (y - p[j + 3]) * 0.993;
       p[j + 2] = x; p[j + 3] = y; p[j] = x + vx; p[j + 1] = y + vy + g;
     }
-    let ax = 0, ay = 0, u = 0;
+    let ax = 0, ay = 0, u = 0, musc = r.tone || 0;
     if (e) {
       const t = clamp(1 - e.rag / r.d, 0, 1);
+      musc = Math.max(musc, 0.015 + 0.3 * t * t); // muscles wake up as the character recovers
       ax = e.x; ay = e.y - (e.onGround ? 9 + 13 * t * t : 22) * s; u = 0.025 + 0.42 * t * t * t;
       const jx = ax - p[4], jy = ay - p[5];
       if (jx * jx + jy * jy > 3600 * s * s) for (let j = 0; j < p.length; j += 4) { p[j] += jx; p[j + 1] += jy; p[j + 2] += jx; p[j + 3] += jy; }
     }
-    for (let it = 0; it < 3; it++) {
+    const f = r.f < 0 ? -1 : 1, contact = r._c || (r._c = new Array(n));
+    contact.fill(null);
+    for (let it = 0; it < 5; it++) {
       if (e) {
         p[4] += (ax - p[4]) * 0.45; p[5] += (ay - p[5]) * 0.45;
         p[0] += (p[4] - p[0]) * u; p[1] += (p[5] - 15 * s - p[1]) * u;
@@ -431,9 +465,17 @@
         if (c[0] >= n || c[1] >= n) continue;
         const a = c[0] * 4, b = c[1] * 4, dx = p[b] - p[a], dy = p[b + 1] - p[a + 1], d = Math.hypot(dx, dy) || 0.001;
         const L = c[2] * s;
-        if ((c[0] === 6 || c[0] === 3 || c[0] === 10) && d >= L) continue; // soft links: only keep apart
+        if (c[3] && d >= L) continue; // soft links: only keep apart
         const k = (d - L) / d * 0.5;
         p[a] += dx * k; p[a + 1] += dy * k; p[b] -= dx * k; p[b + 1] -= dy * k;
+      }
+      rigJoints(p, n, f, it === 4 ? musc : 0, it < 4 ? 0.6 : 1);
+      // ground and walls are solved inside the loop so the body can't be pushed through the floor
+      for (let j = 0, q = 0; j < p.length; j += 4, q++) {
+        const x = p[j], y = p[j + 1], rad = (j === 40 ? 7 : 2) * s;
+        if (x < 5) p[j] = 5; else if (x > scene.width - 5) p[j] = scene.width - 5;
+        const pl = contact[q] || rigFloor(scene, x, y, rad, p[j + 3]);
+        if (pl && x > pl.x - 1 && x < pl.x + pl.w + 1 && y + rad > pl.y) { p[j + 1] = pl.y - rad; contact[q] = pl; }
       }
     }
     for (let j = 0; j < p.length; j += 4) { // leash: limbs never stretch away from the hip
@@ -441,16 +483,64 @@
       const dx = p[j] - p[4], dy = p[j + 1] - p[5], d = Math.hypot(dx, dy), mx = (j === 40 ? 24 : j === 0 ? 16 : 30) * s;
       if (d > mx) { const k = mx / d; p[j] = p[4] + dx * k; p[j + 1] = p[5] + dy * k; p[j + 2] = p[j]; p[j + 3] = p[j + 1]; }
     }
-    for (let j = 0; j < p.length; j += 4) {
-      const x = p[j], y = p[j + 1], rad = (j === 40 ? 7 : 2) * s;
-      if (x < 5) p[j] = 5; else if (x > scene.width - 5) p[j] = scene.width - 5;
-      for (const pl of scene.platforms) {
-        if (x > pl.x && x < pl.x + pl.w && y + rad > pl.y && p[j + 3] + rad <= pl.y + 7) {
-          const vy = y - p[j + 3];
-          p[j + 1] = pl.y - rad; p[j + 3] = p[j + 1] + vy * 0.3; p[j + 2] = x - (x - p[j + 2]) * 0.55 + (pl.dx || 0);
-          break;
-        }
+    // contact response: small bounce on hard hits, otherwise stick to the floor with friction
+    let mv = 0;
+    for (let j = 0, q = 0; j < p.length; j += 4, q++) {
+      const pl = contact[q];
+      if (pl) {
+        const vy = p[j + 1] - p[j + 3], vx = p[j] - p[j + 2] - (pl.dx || 0);
+        p[j + 3] = vy > 4 * s ? p[j + 1] + vy * 0.25 : p[j + 1] - (pl.dy || 0);
+        p[j + 2] = p[j] - vx * (abs(vx) < 0.6 * s ? 0 : 0.6) - (pl.dx || 0);
       }
+      mv = Math.max(mv, abs(p[j] - p[j + 2]), abs(p[j + 1] - p[j + 3]));
+    }
+    // resting on the floor and slow: damp strongly so constraints settle instead of buzzing
+    let nc = 0; for (const c of contact) if (c) nc++;
+    if (nc >= 3 && mv < 4 * s && !e) {
+      mv = 0;
+      for (let j = 0; j < p.length; j += 4) { p[j + 2] = p[j] - (p[j] - p[j + 2]) * 0.3; p[j + 3] = p[j + 1] - (p[j + 1] - p[j + 3]) * 0.3; mv = Math.max(mv, abs(p[j] - p[j + 2]), abs(p[j + 1] - p[j + 3])); }
+    }
+    if (!e) { // settle: a body that stays still for half a second goes to sleep (costs nothing)
+      const moving = contact.some(c => c && (c.dx || c.dy));
+      r.still = mv < 0.35 * s && !moving ? (r.still || 0) + 1 : 0;
+      if (r.still > 30) r.sleep = true;
+    }
+  }
+
+  function rigFloor(scene, x, y, rad, prevY) {
+    for (const pl of scene.platforms) {
+      if (x > pl.x && x < pl.x + pl.w && y + rad > pl.y && prevY + rad <= pl.y + 7 + Math.max(0, -(pl.dy || 0))) return pl;
+    }
+    return null;
+  }
+
+  /** Wakes a sleeping body and adds velocity to it. */
+  function rigWake(r) { r.sleep = false; r.still = 0; }
+
+  /** Rotates point j of p around (cx, cy) by angle d. */
+  function rotPt(p, j, cx, cy, cs, sn) {
+    const dx = p[j] - cx, dy = p[j + 1] - cy;
+    p[j] = cx + dx * cs - dy * sn; p[j + 1] = cy + dx * sn + dy * cs;
+  }
+
+  /** Keeps every joint inside its angle range. musc > 0 also pulls joints toward the standing pose. */
+  function rigJoints(p, n, f, musc, k) {
+    k = k || 1;
+    for (const J of RIG_JOINTS) {
+      const ch = J[2];
+      if (J[0] >= n || J[1] >= n || ch[0] >= n) continue;
+      const a = J[0] * 4, b = J[1] * 4, c = ch[0] * 4;
+      const bx = p[b], by = p[b + 1];
+      const rel = wrapA(Math.atan2(p[c + 1] - by, p[c] - bx) - Math.atan2(by - p[a + 1], bx - p[a]));
+      const lo = f > 0 ? J[3] : -J[4], hi = f > 0 ? J[4] : -J[3];
+      let d = rel < lo ? lo - rel : rel > hi ? hi - rel : 0;
+      if (musc) d += wrapA(J[5] * f - (rel + d)) * musc;
+      if (!d) continue;
+      d = clamp(d * k, -0.5, 0.5);
+      let cs = Math.cos(d * 0.75), sn = Math.sin(d * 0.75);
+      for (const q of ch) rotPt(p, q * 4, bx, by, cs, sn);          // child side takes most of the fix
+      cs = Math.cos(-d * 0.25); sn = Math.sin(-d * 0.25);
+      rotPt(p, a, bx, by, cs, sn);                                     // parent side takes the rest
     }
   }
 
@@ -498,6 +588,7 @@
     else if (T === 'cool') { ctx.fillStyle = '#111'; ctx.fillRect(0, -47.5, 7, 3); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.strokeRect(0, -47.5, 7, 3); ctx.strokeStyle = col; ctx.fillStyle = col; }
     else if (T === 'dumb') { ctx.beginPath(); ctx.arc(2, -46, 1.8, 0, TAU); ctx.stroke(); ctx.beginPath(); ctx.arc(5.5, -45, 0.9, 0, TAU); ctx.fill(); }
     else if (blink) { ctx.fillRect(1, -45.5, 5, 1.2); }
+    else if (e.sneak && e.onGround && !scared) { const g = Math.sin(time * 1.7 + e.id) > 0 ? 1.2 : -0.4; ctx.beginPath(); ctx.ellipse(2.6 + g, -45.6, 1.4, 0.9, 0, 0, TAU); ctx.ellipse(5.8 + g, -45.6, 1.4, 0.9, 0, 0, TAU); ctx.fill(); ctx.fillRect(1, -47.6, 6.6, 0.9); }
     else { const r = scared || T === 'coward' ? 1.9 : 1.3; ctx.beginPath(); ctx.arc(2.5, -45.5, r, 0, TAU); ctx.arc(5.5, -45.5, r, 0, TAU); ctx.fill(); }
     ctx.lineWidth = 1.3;
     if (scared) { ctx.beginPath(); ctx.ellipse(4, -40.5, 1.6, 1.9, 0, 0, TAU); ctx.fill(); }
@@ -541,6 +632,8 @@
     else if (e.onGround) bob = Math.sin(time * 3 + e.id) * 0.8;
     if (e.land > 0) { const k = e.land / 0.15; sqy = 1 - 0.2 * k; sqx = 1 + 0.15 * k; }
     if (!e.onGround) { sqy = 1 + Math.min(0.12, abs(e.vy) / 5000); sqx = 1 / sqy; }
+    const sneaking = e.sneak && e.onGround && e.dash <= 0 && !(e.stun > 0);
+    if (sneaking) { bob = running ? -Math.abs(Math.sin(ph)) * 1.6 : Math.sin(time * 2 + e.id) * 0.5; lean = 0.36; }
     if (e.dash > 0) { lean = 0.45; sqx = 1.15; sqy = 0.9; }
     if (e.pushA > 0) lean = Math.max(lean, 0.35);
     ctx.save(); ctx.translate(e.x, e.y); if (e.size && e.size !== 1) ctx.scale(e.size, e.size);
@@ -549,10 +642,14 @@
     ctx.scale((e.face || 1) * sqx, sqy);
     const col = e.color;
     ctx.strokeStyle = col; ctx.lineWidth = 3.4; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    const hipY = -22 + bob;
+    const hipY = (sneaking ? -17 : -22) + bob;
     // legs
     let L = [];
-    if (e.onGround && !running) { const s = Math.sin(time * 3 + e.id) * 0.04; L = [limb(0, hipY, 0.18 + s, 0.08, 11, 11), limb(0, hipY, -0.18 - s, -0.08, 11, 11)]; }
+    if (sneaking && running) { // tiptoe: slow, knees lifted high
+      for (let i = 0; i < 2; i++) { const p = ph + i * Math.PI, lift = Math.max(0, Math.cos(p)), a1 = Math.sin(p) * 0.55 + lift * 0.75 + 0.1; L.push(limb(0, hipY, a1, a1 - 0.35 - lift * 1.7, 11, 11)); }
+    }
+    else if (sneaking) { const s = Math.sin(time * 2 + e.id) * 0.04; L = [limb(0, hipY, 0.8 + s, -0.25, 11, 11), limb(0, hipY, -0.1 - s, -0.8, 11, 11)]; }
+    else if (e.onGround && !running) { const s = Math.sin(time * 3 + e.id) * 0.04; L = [limb(0, hipY, 0.18 + s, 0.08, 11, 11), limb(0, hipY, -0.18 - s, -0.08, 11, 11)]; }
     else if (running) { for (let i = 0; i < 2; i++) { const p = ph + i * Math.PI, th = Math.sin(p) * 0.85 * sp, kb = Math.max(0, Math.cos(p)) * 1.3 * sp + 0.1; L.push(limb(0, hipY, th, th - kb, 11, 11)); } }
     else if (e.vy < 0) L = [limb(0, hipY, 0.9, -0.2, 11, 11), limb(0, hipY, -0.3, -1.2, 11, 11)];
     else { const f = Math.sin(time * 16 + e.id) * 0.3; L = [limb(0, hipY, 0.5 + f, 0.1 + f, 11, 11), limb(0, hipY, -0.4 - f, -0.1 - f, 11, 11)]; }
@@ -568,6 +665,10 @@
     else if (!e.onGround) A = [limb(sx, sy, 2.3, 2.8, 9, 9), limb(sx, sy, -2.0, -2.6, 9, 9)];
     else if (running) { A = []; for (let i = 0; i < 2; i++) { const p = ph + i * Math.PI, a = -Math.sin(p) * 1.0 * sp; A.push(limb(sx, sy, a, a + 0.9 * sp + 0.2, 9, 9)); } }
     else { const s = Math.sin(time * 3 + e.id) * 0.05; A = [limb(sx, sy, 0.25 + s, 0.1, 9, 9), limb(sx, sy, -0.2 - s, -0.05, 9, 9)]; }
+    if (sneaking && !e.bomb && !(e.pushA > 0)) { // sneaky hands held up in front of the chest
+      const w = running ? Math.sin(ph) * 0.18 : Math.sin(time * 2 + e.id) * 0.06;
+      A = [limb(sx, sy, 0.45 + w, 2.55 + w, 9, 9), limb(sx, sy, 0.15 - w, 2.85 - w, 9, 9)];
+    }
     if (e.pushA > 0) { const k = e.pushA / 0.24; A = [limb(sx, sy, Math.PI / 2 - 0.15, Math.PI / 2 - 0.05, 9, 9 * (0.7 + 0.3 * k)), limb(sx, sy, Math.PI / 2 + 0.1, Math.PI / 2, 9, 9 * (0.7 + 0.3 * k))]; }
     else if (e.dance > 0 && !e.bomb) { const d = Math.sin(time * 12); A = [limb(sx, sy, Math.PI * 0.8 + d * 0.5, Math.PI * 0.9, 9, 9), limb(sx, sy, -Math.PI * 0.8 + d * 0.5, -Math.PI * 0.9, 9, 9)]; }
     ctx.beginPath(); for (const a of A) { ctx.moveTo(sx, sy); ctx.lineTo(a[0], a[1]); ctx.lineTo(a[2], a[3]); } ctx.stroke();
@@ -744,7 +845,8 @@
       if (e.frozen > 0) { e.frozen -= dt; if (e.frozen <= 0) this._unfreeze(e); }
       if (e.rag > 0) { e.rag -= dt; if (e.rag <= 0) { e.rag = 0; e.rg = null; } }
       if (e.standing && e.onGround) { e.x += e.standing.dx || 0; e.y += e.standing.dy || 0; }
-      const run = this.run * e.speed * (e.boost > 0 ? 1.45 : 1);
+      e.sneak = !!I.sneak && e.dash <= 0;
+      const run = this.run * e.speed * (e.boost > 0 ? 1.45 : 1) * (e.sneak && e.onGround ? this.sneakSpeed : 1);
       if (e.stun > 0) { e.stun -= dt; if (e.onGround) e.vx *= Math.max(0, 1 - (e.frozen > 0 ? 0.3 : 3) * dt); }
       else {
         if (I.dir) e.face = I.dir > 0 ? 1 : -1;
@@ -768,7 +870,7 @@
         for (const p of this.platforms) {
           if (py <= p.y + 3 + Math.max(0, -(p.dy || 0)) && e.y >= p.y && e.x > p.x - 5 && e.x < p.x + p.w + 5) {
             e.y = p.y; e.vy = 0; e.onGround = true; e.standing = p; e.jumps = 1;
-            if (!wasG && vyPre > 350) { e.land = 0.15; if (vyPre > 600 && A) A.land(e.x, loud); if (vyPre > 800) this.puff(e.x, e.y, 3); }
+            if (!wasG && vyPre > 350) { e.land = 0.15; if (vyPre > 600 && A && !e.sneak) A.land(e.x, loud); if (vyPre > 800) this.puff(e.x, e.y, 3); }
             break;
           }
         }
@@ -875,6 +977,10 @@
       if (this.audio) this.audio.boom(x, o.near != null ? o.near : true);
       this.shake = Math.max(this.shake, big ? 14 : 7);
       const dead = [];
+      for (const c of this.corpses) { // bodies on the floor get thrown too
+        const q = c.rg.p, dx = q[4] - x, dy = q[5] - y, d = Math.hypot(dx, dy);
+        if (d < radius) { const k = 1 - d / radius, dir = sgn(dx) || 1; rigKick(c.rg, dir * power * k * 0.9, -power * k * 0.8, this.random); c.life = Math.max(c.life, 3); }
+      }
       for (const e of this.sticks) {
         if (!e.alive) continue;
         const dx = e.x - x, dy = (e.y - 25 * (e.size || 1)) - y, d = Math.hypot(dx, dy) / Math.sqrt(e.size || 1);
@@ -889,6 +995,20 @@
         }
       }
       return dead;
+    }
+
+    /**
+     * Drops a limp ragdoll body (no character) - handy for testing physics or as props.
+     * @param {object} [o] {color, size, vx, vy, face, life (seconds, default 30), head (default true)}
+     */
+    addBody(x, y, o) {
+      o = o || {};
+      const z = o.size || 1, f = o.face || (this.random() < 0.5 ? -1 : 1);
+      const rg = rigMake(x, y, f, o.vx || 0, o.vy || 0, this.r(-4, 4) / z, 40, o.head !== false, this.random, z);
+      const body = { rg, c: o.color || 'hsl(' + ((this.random() * 360) | 0) + ',85%,66%)', life: o.life || 30, s: z, hat: o.hat || 'none' };
+      this.corpses.push(body);
+      if (this.corpses.length > 36) this.corpses.shift();
+      return body;
     }
 
     _kill(e, vx, vy, opt) {
@@ -1029,7 +1149,12 @@
       for (const r of this.corpses) {
         const p = r.rg.p;
         ctx.globalAlpha = Math.min(1, r.life); ctx.strokeStyle = r.c; ctx.lineWidth = 3.4 * (r.s || 1); rigLines(ctx, p);
-        if (this.splatter) { ctx.fillStyle = r.c; ctx.beginPath(); ctx.arc(p[0], p[1], 3.2 * (r.s || 1), 0, TAU); ctx.fill(); }
+        if (p.length > 40) { // body with a head (from addBody)
+          const z = r.s || 1, ang = Math.atan2(p[41] - p[1], p[40] - p[0]) + Math.PI / 2;
+          ctx.save(); ctx.translate(p[40], p[41]); ctx.rotate(ang); ctx.scale((r.rg.f || 1) * z, z); ctx.translate(0, 44);
+          ctx.fillStyle = r.c; ctx.strokeStyle = r.c; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(0, -44, 7.5, 0, TAU); ctx.fill(); ctx.stroke();
+          xEyes(ctx, inkFor(r.c)); drawHat(ctx, r.hat, r.c, t); ctx.restore();
+        } else if (this.splatter) { ctx.fillStyle = r.c; ctx.beginPath(); ctx.arc(p[0], p[1], 3.2 * (r.s || 1), 0, TAU); ctx.fill(); }
       }
       ctx.globalAlpha = 1;
       for (const d of this.heads) drawHead(ctx, d, t);
@@ -1074,11 +1199,12 @@
   /* ------------------------------------------------------------------ */
 
   class Input {
-    /** Keys: arrows / A D move, Up / W / Space jump, Shift / K dash, J / E push. */
+    /** Keys: arrows / A D move, Up / W / Space jump, Shift / K dash, J / E push, Down / S / C sneak (hold). */
     constructor(o) {
       o = o || {};
       this.left = false; this.right = false;
       this._jump = false; this._dash = false; this._push = false;
+      this.sneakKey = false; this.sneakToggle = false;
       this.onFirstInput = o.onFirstInput || null;
       const kd = ev => this._key(ev, true), ku = ev => this._key(ev, false);
       if (typeof window !== 'undefined') { window.addEventListener('keydown', kd); window.addEventListener('keyup', ku); window.addEventListener('blur', () => { this.left = this.right = false; }); }
@@ -1092,11 +1218,17 @@
       else if (k === 'ArrowUp' || k === 'w' || k === 'W' || k === ' ') { if (down && !ev.repeat) this._jump = true; }
       else if (k === 'Shift' || k === 'k' || k === 'K') { if (down && !ev.repeat) this._dash = true; }
       else if (k === 'j' || k === 'J' || k === 'e' || k === 'E') { if (down && !ev.repeat) this._push = true; }
+      else if (k === 'ArrowDown' || k === 's' || k === 'S' || k === 'c' || k === 'C') this.sneakKey = down;
       else used = false;
       if (used) { ev.preventDefault(); if (down) this._first(); }
     }
-    /** Makes an element act as a hold/tap button. action: 'left' | 'right' | 'jump' | 'dash' | 'push'. */
+    /** Makes an element act as a hold/tap button. action: 'left' | 'right' | 'jump' | 'dash' | 'push' | 'sneak' (tap to toggle). */
     bind(el, action) {
+      if (action === 'sneak') {
+        el.addEventListener('pointerdown', ev => { ev.preventDefault(); this._first(); this.sneakToggle = !this.sneakToggle; el.classList.toggle('on', this.sneakToggle); });
+        el.addEventListener('contextmenu', e => e.preventDefault());
+        return;
+      }
       const on = ev => { ev.preventDefault(); this._first(); el.classList.add('on'); if (action === 'left' || action === 'right') this[action] = true; else this['_' + action] = true; };
       const off = ev => { if (ev) ev.preventDefault(); el.classList.remove('on'); if (action === 'left' || action === 'right') this[action] = false; };
       el.addEventListener('pointerdown', on); el.addEventListener('pointerup', off); el.addEventListener('pointercancel', off); el.addEventListener('pointerleave', off);
@@ -1106,6 +1238,7 @@
     apply(stick) {
       const I = stick.input;
       I.dir = (this.right ? 1 : 0) - (this.left ? 1 : 0);
+      I.sneak = this.sneakKey || this.sneakToggle;
       if (this._jump) I.jump = true; if (this._dash) I.dash = true; if (this._push) I.push = true;
       this._jump = this._dash = this._push = false;
     }
@@ -1151,11 +1284,11 @@
   }
 
   return {
-    version: '1.1.0',
+    version: '1.2.0',
     rng, HATS, FACES, SOUNDS, DEFAULTS,
     Stickman, Scene, Audio, Camera, Input, fitCanvas,
     drawStickman, drawHat, drawLabels, drawHead, drawFrozen, inkFor,
     /** Low-level ragdoll access for custom use. */
-    ragdoll: { make: rigMake, kick: rigKick, step: rigStep, lines: rigLines },
+    ragdoll: { make: rigMake, kick: rigKick, step: rigStep, lines: rigLines, joints: RIG_JOINTS, wake: rigWake },
   };
 });

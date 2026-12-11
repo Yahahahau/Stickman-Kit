@@ -12,13 +12,13 @@ Extracted from **Stickman Bomb** so new games can reuse the same look and feel.
 
 The page above is a playground for testing everything in the kit:
 
-- **Tools bar** (what a tap / click on the world does): Grab & throw, Bomb, Mini bomb, Spawn, Push, Ragdoll, Freeze, Kill, Grow, Shrink, Paint, Confetti
+- **Tools bar** (what a tap / click on the world does): Grab & throw, Bomb, Mini bomb, Spawn, Push, Ragdoll, Ragdoll body, Freeze, Kill, Grow, Shrink, Paint, Confetti
 - **Character tab**: hat, face, color (eyes and mouth switch to a contrasting color automatically), size from 0.4x to 2.5x, hold bomb, shield, boost, speech bubble, take control of any stickman
-- **Animate tab**: play any animation on the selected stickman (walk, jump, double jump, dash, push, stun, dance, scared, land squash, ragdoll, freeze, kill), everyone at once, bot AI on/off, slow motion, pause and step one frame
-- **World tab**: gravity, run speed, jump, push power, blast radius, add/remove bots, clean up, zoom, splatter / labels / screen shake toggles
+- **Animate tab**: play any animation on the selected stickman (sneak, walk, jump, double jump, dash, push, stun, dance, scared, land squash, ragdoll, freeze, kill), everyone at once (dance, ragdoll, freeze, sneak), drop ragdoll bodies, bot AI on/off, slow motion, pause and step one frame
+- **World tab**: gravity, run speed, jump, push power, blast radius, add/remove bots, clean up, zoom, splatter / labels / screen shake toggles, show ragdoll joints (red = moving, blue = asleep)
 - **Sound tab**: play every sound group and each meme scream, volume, mute
 
-Keyboard: arrows / WASD move, Space jump, Shift dash, J push, P pause, Tab menu, mouse wheel zoom.
+Keyboard: arrows / A D move, Space / W jump, hold S / Down / C to sneak, Shift dash, J push, P pause, Tab menu, mouse wheel zoom.
 
 ## What's inside
 
@@ -27,7 +27,8 @@ Keyboard: arrows / WASD move, Space jump, Shift dash, J push, P pause, Tab menu,
 | `Stickman` | Solid-head stickman (head is the body color, eyes/mouth auto-contrast) at any size, with idle / run / jump / fall / dash / push / stun / dance / holding-bomb animation, squash & stretch, blinking, speed lines, shield bubble |
 | Hats | 20 hats (`StickmanKit.HATS`), some animated (propeller, halo, antenna, flower) |
 | Faces | `normal`, `cool`, `dumb`, `coward`, `clown`, `shy` (+ automatic scared / stunned / X-X faces) |
-| Ragdoll | 11-point verlet rig. Characters get knocked down and stand back up by themselves. Dead bodies become free ragdoll corpses |
+| Sneak | Cartoon tiptoe walk: crouched, knees lifted high, sneaky hands up, shifty eyes, 42% speed, silent landings |
+| Ragdoll | 11-point verlet rig with joint angle limits (knees and elbows bend one way only, hips, neck), floor contact solved inside the constraint loop, friction, and sleeping bodies. Live ragdolls have muscles that wake up and stand the character back up. Dead bodies become limp corpses that explosions can throw again |
 | Heads | Detached heads bounce around and can be kicked by running into them |
 | Ice | Freeze a character into a tumbling ice block others can stand on |
 | Effects | Explosion (flash, shock rings, fireballs, embers, scorch mark), dust puffs, sparks, confetti, color splatter that leaves stains on the ground (stains ride moving platforms) |
@@ -95,8 +96,9 @@ requestAnimationFrame(frame);
 | Jump (double jump in air) | Up / W / Space | `input.bind(el, 'jump')` |
 | Dash | Shift / K | `input.bind(el, 'dash')` |
 | Push | J / E | `input.bind(el, 'push')` |
+| Sneak | hold S / Down / C | `input.bind(el, 'sneak')` (tap to toggle) |
 
-For bots, write to `stick.input` directly: `{ dir: -1 | 0 | 1, jump, dash, push }`. One-shot buttons are cleared after each physics step.
+For bots, write to `stick.input` directly: `{ dir: -1 | 0 | 1, jump, dash, push, sneak }`. One-shot buttons are cleared after each physics step.
 
 ## API
 
@@ -128,6 +130,7 @@ s.scared = 1;               // scared face for 1 s
 scene.shove(victim, vx, vy, attacker);   // push with ragdoll, splatter, sounds
 scene.explode(x, y, { radius: 170, killRadius: 45, power: 900, kill: true }); // returns killed characters
 scene.boomFx(x, y, big);                 // explosion visuals only
+scene.addBody(x, y, { color, size, vx, vy, hat, life }); // limp ragdoll prop
 scene.splat(x, y, color, count, dir);    // color drops -> stains
 scene.puff(x, y, n); scene.sparks(x, y, n, color); scene.confetti(x, y, n);
 scene.onDeath = (stick, info) => {};     // info.fell / info.boom
@@ -135,7 +138,9 @@ scene.splatter = false;                  // turn color splatter + stains off
 scene.killY = 1400;                      // falling below this kills
 ```
 
-Physics tuning: `new SK.Scene({ physics: { gravity: 2100, jump: -760, run: 300, dashSpeed: 820, pushPower: 520 } })`.
+Physics tuning: `new SK.Scene({ physics: { gravity: 2100, jump: -760, run: 300, dashSpeed: 820, pushPower: 520, sneakSpeed: 0.42 } })`.
+
+Joint limits live in `StickmanKit.ragdoll.joints` (`[parent, joint, [children], min, max, rest]`, radians, for a body facing right) if you want stiffer or looser bodies.
 
 Repeatable results (replays, multiplayer sync): `new SK.Scene({ random: SK.rng(12345) })` and call `scene.step(1/60)` from your own fixed loop.
 

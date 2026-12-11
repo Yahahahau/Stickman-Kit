@@ -43,7 +43,8 @@
   #stat{position:fixed;left:8px;bottom:8px;font:11px ui-monospace,monospace;opacity:.55;pointer-events:none}
   body.touch #stat{display:none}
   body:not(.touch) #pad{display:none}
-  @media (max-width:460px){.pb{width:52px;height:52px;font-size:11px}.pb.big{width:60px;height:60px}#pad>div{gap:6px}#top h1{font-size:13px}}
+  @media (max-width:460px){.pb{width:50px;height:50px;font-size:10px}.pb.big{width:58px;height:58px}#pad>div{gap:6px}#top h1{font-size:13px}}
+  @media (max-width:380px){.pb{width:46px;height:46px}.pb.big{width:54px;height:54px}#top h1{display:none}}
   @media (max-height:430px){.pb{width:50px;height:50px}.pb.big{width:58px;height:58px}#panel{max-height:calc(100% - 92px)}}
 </style>
 </head>
@@ -88,7 +89,7 @@
   <div class="tab" id="tAnim">
     <h3>Play on selected</h3>
     <div class="row">
-      <button class="btn" data-a="walkL">Walk &lt;</button><button class="btn" data-a="stop">Stop</button><button class="btn" data-a="walkR">Walk &gt;</button>
+      <button class="btn" data-a="sneak" id="sneakB">Sneak</button><button class="btn" data-a="walkL">Walk &lt;</button><button class="btn" data-a="stop">Stop</button><button class="btn" data-a="walkR">Walk &gt;</button>
       <button class="btn" data-a="jump">Jump</button><button class="btn" data-a="djump">Double jump</button>
       <button class="btn" data-a="dash">Dash</button><button class="btn" data-a="push">Push</button>
       <button class="btn" data-a="stun">Stun</button><button class="btn" data-a="dance">Dance</button>
@@ -100,6 +101,8 @@
       <button class="btn" data-a="allDance">All dance</button>
       <button class="btn" data-a="allRag">All ragdoll</button>
       <button class="btn" data-a="allFreeze">All freeze</button>
+      <button class="btn" data-a="allSneak">All sneak</button>
+      <button class="btn" data-a="bodies">Drop 6 bodies</button>
       <button class="btn on" data-a="ai" id="aiB">Bot AI: on</button>
     </div>
     <h3>Time</h3>
@@ -129,6 +132,7 @@
       <button class="btn on" data-a="gore" id="goreB">Splatter: on</button>
       <button class="btn on" data-a="labels" id="labB">Labels: on</button>
       <button class="btn on" data-a="shake" id="shakeB">Shake: on</button>
+      <button class="btn" data-a="joints" id="jointB">Show joints</button>
     </div>
   </div>
 
@@ -145,7 +149,7 @@
   </div>
 </div>
 <div id="pad">
-  <div><div class="pb big" id="bL">&#9664;</div><div class="pb big" id="bR">&#9654;</div></div>
+  <div><div class="pb big" id="bL">&#9664;</div><div class="pb big" id="bR">&#9654;</div><div class="pb" id="bS">SNEAK</div></div>
   <div><div class="pb" id="bP">PUSH</div><div class="pb" id="bD">DASH</div><div class="pb big" id="bJ">JUMP</div></div>
 </div>
 <script src="stickman-kit.js"></script>
@@ -171,7 +175,7 @@ const COLORS = ['#ffe14d', '#ffffff', '#7dffb0', '#7dd3ff', '#ff8fb0', '#ffb34d'
 const LINES = ['hi!', 'lol', 'nooo', 'wheee', 'oof', 'catch me', 'bruh', 'help', 'why', 'again!'];
 const DEF = Object.assign({}, SK.DEFAULTS);
 let scene, me, sel, timeScale = 1, paused = false, follow = true, botAI = true, shakeOn = true, labels = true, blast = 170;
-let stepOnce = false;
+let stepOnce = false, showJoints = false;
 
 /* ---------------- world ---------------- */
 function build(){
@@ -223,6 +227,7 @@ function bots(){ return alive().filter(s => s !== me); }
 function think(b, dt){
   const ai = b.ai;
   if (b.held) return;
+  b.input.sneak = !!(ai.sneak || ai.sn);
   if (ai.walk) { b.input.dir = ai.walk; return; }
   if (ai.off || !botAI) { b.input.dir = 0; return; }
   ai.t -= dt;
@@ -230,6 +235,7 @@ function think(b, dt){
     ai.t = 0.6 + Math.random() * 1.8;
     const r = Math.random();
     ai.dir = r < 0.25 ? 0 : (r < 0.62 ? -1 : 1);
+    ai.sn = Math.random() < 0.15;
     if (Math.random() < 0.08) b.say(LINES[(Math.random() * LINES.length) | 0]);
     if (Math.random() < 0.05) b.dance = 2;
   }
@@ -258,7 +264,7 @@ $('sizeR').oninput = e => setSize(+e.target.value);
 /* ---------------- tools (what a tap on the world does) ---------------- */
 const TOOLS = [
   ['grab', 'Grab & throw'], ['bomb', 'Bomb'], ['mini', 'Mini bomb'], ['spawn', 'Spawn'], ['push', 'Push'],
-  ['rag', 'Ragdoll'], ['freeze', 'Freeze'], ['kill', 'Kill'], ['grow', 'Grow'], ['shrink', 'Shrink'], ['paint', 'Paint'], ['party', 'Confetti'],
+  ['rag', 'Ragdoll'], ['body', 'Ragdoll body'], ['freeze', 'Freeze'], ['kill', 'Kill'], ['grow', 'Grow'], ['shrink', 'Shrink'], ['paint', 'Paint'], ['party', 'Confetti'],
 ];
 let tool = 'grab';
 for (const [k, label] of TOOLS) {
@@ -268,7 +274,7 @@ for (const [k, label] of TOOLS) {
 }
 function hintFor(k){
   return { grab: 'Drag a stickman to throw it. Drag empty space to move the camera', bomb: 'Tap to explode', mini: 'Tap for a small blast (no kills)', spawn: 'Tap to add a stickman',
-    push: 'Tap near a stickman to shove it away', rag: 'Tap a stickman to knock it down', freeze: 'Tap a stickman to freeze it', kill: 'Tap a stickman to kill it',
+    push: 'Tap near a stickman to shove it away', body: 'Tap to drop a limp ragdoll body (bombs throw them around)', rag: 'Tap a stickman to knock it down', freeze: 'Tap a stickman to freeze it', kill: 'Tap a stickman to kill it',
     grow: 'Tap a stickman to make it bigger', shrink: 'Tap a stickman to make it smaller', paint: 'Drag to splash paint', party: 'Tap for confetti' }[k];
 }
 function nearestAt(p, r){
@@ -281,7 +287,7 @@ cv.addEventListener('pointerdown', ev => {
   audio.unlock();
   try { cv.setPointerCapture(ev.pointerId); } catch (e) {}
   const p = cam.screenToWorld(ev.clientX, ev.clientY, view.w, view.h), pick = nearestAt(p, 45 / cam.zoom + 10);
-  if (pick && tool !== 'bomb' && tool !== 'mini' && tool !== 'paint' && tool !== 'party' && tool !== 'spawn') select(pick);
+  if (pick && tool !== 'bomb' && tool !== 'mini' && tool !== 'paint' && tool !== 'party' && tool !== 'spawn' && tool !== 'body') select(pick);
   switch (tool) {
     case 'grab':
       if (pick) { pick.held = true; pick.ragdoll(0.4, 0, 0); drag = { s: pick, hist: [[p.x, p.y, performance.now()]], ox: pick.x - p.x, oy: pick.y - p.y }; audio.play('grunt', { vol: 0.4, x: pick.x }); }
@@ -298,6 +304,7 @@ cv.addEventListener('pointerdown', ev => {
     case 'shrink': if (pick) { setSize(pick.size / 1.25); audio.play('spring', { vol: 0.5, x: pick.x, rate: 1.5 }); } break;
     case 'paint': drag = { paint: true, c: COLORS[(Math.random() * COLORS.length) | 0] }; scene.splat(p.x, p.y, drag.c, 10, 0, 260); audio.splat(p.x); break;
     case 'party': scene.confetti(p.x, p.y, 40); audio.item(); break;
+    case 'body': scene.addBody(p.x, p.y, { color: COLORS[(Math.random() * COLORS.length) | 0], hat: SK.HATS[(Math.random() * SK.HATS.length) | 0], vy: -100, vx: (Math.random() - 0.5) * 200 }); audio.play('grunt', { vol: 0.3, x: p.x }); break;
   }
 });
 cv.addEventListener('pointermove', ev => {
@@ -365,6 +372,10 @@ $('panel').addEventListener('click', ev => {
     case 'boost': if (need()) { s.boost = 4; audio.play('ping', { vol: 0.5, rate: 1.3 }); } break;
     case 'say': if (need()) s.say(LINES[(Math.random() * LINES.length) | 0], 2); break;
     case 'control': if (need() && s !== me) { if (me.alive) { me.player = false; me.showName = false; me.name = 'Bot'; } s.player = true; s.showName = true; s.name = 'YOU'; s.ai.walk = 0; me = s; refreshEditor(); setFollow(true); msg('You control this stickman now'); } break;
+    case 'sneak': if (need()) { if (s === me) { input.sneakToggle = !input.sneakToggle; $('bS').classList.toggle('on', input.sneakToggle); } else s.ai.sneak = !s.ai.sneak; msg('Sneak ' + ((s === me ? input.sneakToggle : s.ai.sneak) ? 'on' : 'off') + ' - try Walk or the arrow keys'); } break;
+    case 'allSneak': { const on = !bots().every(b => b.ai.sneak); for (const b of bots()) b.ai.sneak = on; msg('All bots sneak: ' + (on ? 'on' : 'off')); break; }
+    case 'bodies': for (let i = 0; i < 6; i++) scene.addBody((sel || me).x + (Math.random() - 0.5) * 300, (sel || me).y - 200 - Math.random() * 200, { color: COLORS[(Math.random() * COLORS.length) | 0], vx: (Math.random() - 0.5) * 400, size: 0.6 + Math.random() * 1.2 }); break;
+    case 'joints': showJoints = !showJoints; ev.target.classList.toggle('on', showJoints); break;
     case 'walkL': if (need()) s.ai.walk = -1; break;
     case 'walkR': if (need()) s.ai.walk = 1; break;
     case 'stop': if (need()) { s.ai.walk = 0; s.ai.off = true; s.input.dir = 0; } break;
@@ -402,7 +413,7 @@ $('panel').addEventListener('click', ev => {
 });
 
 /* ---------------- touch pad ---------------- */
-input.bind($('bL'), 'left'); input.bind($('bR'), 'right'); input.bind($('bJ'), 'jump'); input.bind($('bD'), 'dash'); input.bind($('bP'), 'push');
+input.bind($('bS'), 'sneak'); input.bind($('bL'), 'left'); input.bind($('bR'), 'right'); input.bind($('bJ'), 'jump'); input.bind($('bD'), 'dash'); input.bind($('bP'), 'push');
 addEventListener('keydown', e => { if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') $('pauseB').click(); if (e.key === 'Tab') { e.preventDefault(); $('menuB').click(); } });
 
 /* ---------------- loop ---------------- */
@@ -439,6 +450,11 @@ function frame(now){
   if (sel && sel.alive) { // selection ring
     ctx.strokeStyle = '#ffe14d'; ctx.lineWidth = 2 / cam.zoom; ctx.setLineDash([5, 4]); ctx.lineDashOffset = -now / 40;
     ctx.beginPath(); ctx.ellipse(sel.x, sel.y + 1, 16 * sel.size, 5 * sel.size, 0, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+  }
+  if (showJoints) { // ragdoll debug: joints and sleeping bodies
+    const rigs = scene.corpses.map(c => c.rg).concat(scene.sticks.filter(x => x.rg && x.rag > 0).map(x => x.rg));
+    for (const r of rigs) { const q = r.p; ctx.fillStyle = r.sleep ? '#7d86ff' : '#ff4d6d';
+      for (let j = 0; j < q.length; j += 4) { ctx.beginPath(); ctx.arc(q[j], q[j + 1], 2.2 / cam.zoom + 1, 0, Math.PI * 2); ctx.fill(); } }
   }
   $('stat').textContent = fps + ' fps · ' + alive().length + ' stickmen · ' + scene.parts.length + ' particles · ' + scene.stains.length + ' stains';
   requestAnimationFrame(frame);
