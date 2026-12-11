@@ -1,5 +1,5 @@
 /*!
- * Stickman Kit v1.0.0
+ * Stickman Kit v1.1.0
  * Reusable stickman characters, animation, ragdolls, effects and sound for HTML5 canvas games.
  * Extracted from "Stickman Bomb" by Nooby4.
  *
@@ -59,6 +59,35 @@
   const RIG_LINKS = [[0, 1, 15], [0, 2, 9], [2, 3, 9], [0, 4, 9], [4, 5, 9], [1, 6, 11], [6, 7, 11], [1, 8, 11], [8, 9, 11],
     [0, 10, 7.5], [10, 1, 21.5], [6, 8, 4], [3, 1, 9]];
   const RIG_POSE = [[0, -37], [0, -22], [5, -30], [9, -24], [-4, -30], [-7, -23], [3, -12], [3, -1], [-3, -12], [-4, -1], [1, -44.5]];
+
+  /* ------------------------------------------------------------------ */
+  /* Colour helpers                                                      */
+  /* ------------------------------------------------------------------ */
+
+  const _inkCache = {};
+  /** Lightness 0..1 of a CSS colour (#rgb, #rrggbb, rgb(), hsl()). Unknown formats count as light. */
+  function lightness(c) {
+    let r, g, b;
+    c = String(c).trim();
+    let m;
+    if (c[0] === '#') {
+      let h = c.slice(1);
+      if (h.length === 3 || h.length === 4) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+      r = parseInt(h.slice(0, 2), 16); g = parseInt(h.slice(2, 4), 16); b = parseInt(h.slice(4, 6), 16);
+    } else if ((m = c.match(/^hsla?\(\s*([\d.]+)[^\d.]+([\d.]+)%[^\d.]+([\d.]+)%/i))) {
+      const H = +m[1] / 360, S = +m[2] / 100, L = +m[3] / 100;
+      const q = L < 0.5 ? L * (1 + S) : L + S - L * S, p = 2 * L - q;
+      const f = t => { t = (t % 1 + 1) % 1; return t < 1 / 6 ? p + (q - p) * 6 * t : t < 0.5 ? q : t < 2 / 3 ? p + (q - p) * (2 / 3 - t) * 6 : p; };
+      r = f(H + 1 / 3) * 255; g = f(H) * 255; b = f(H - 1 / 3) * 255;
+    } else if ((m = c.match(/^rgba?\(\s*([\d.]+)[^\d.]+([\d.]+)[^\d.]+([\d.]+)/i))) { r = +m[1]; g = +m[2]; b = +m[3]; }
+    else return 0.8;
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  }
+  /** Eye / mouth colour that contrasts with the body colour: near-black on light bodies, white on dark ones. */
+  function inkFor(c) {
+    if (_inkCache[c]) return _inkCache[c];
+    return (_inkCache[c] = lightness(c) > 0.42 ? '#12142a' : '#ffffff');
+  }
 
   /* ------------------------------------------------------------------ */
   /* Hats                                                                */
@@ -316,6 +345,9 @@
       this.input = { dir: 0, jump: false, dash: false, push: false };
       this.scene = null;
       this.speed = 1; this.jumpPower = 1;
+      this.size = o.size || 1; // 0.4 .. 2.5 works well; scales the body, hitbox and ragdoll
+      this.held = false;       // true while dragged by the mouse / finger (physics paused)
+      this.eyes = o.eyes || null; // eye/mouth colour; null = automatic contrast
     }
 
     /** Shows a speech bubble. */
@@ -326,9 +358,9 @@
       if (!this.alive || this.frozen > 0) return;
       vx = vx || 0; vy = vy || 0;
       const R = this.scene ? this.scene.random : Math.random;
-      if (this.rg && this.rag > 0) { rigKick(this.rg, vx * 0.6, vy * 0.6, R); this.rag = Math.max(this.rag, dur); this.rg.d = Math.max(this.rg.d, this.rag); return; }
+      if (this.rg && this.rag > 0) { rigKick(this.rg, vx * 0.6, vy * 0.6, R); this.rag = Math.max(this.rag, dur); this.rg.d = Math.max(this.rg.d, this.rag); this.vx += vx; this.vy += vy; if (vy < 0) { this.onGround = false; this.standing = null; } this.stun = Math.max(this.stun, dur * 0.8); return; }
       this.rag = dur;
-      this.rg = rigMake(this.x, this.y, this.face, this.vx + vx, this.vy + vy, (R() * 14 - 7) * (this.player ? 0.6 : 1), 110, true, R);
+      this.rg = rigMake(this.x, this.y, this.face, this.vx + vx, this.vy + vy, (R() * 14 - 7) * (this.player ? 0.6 : 1) / this.size, 110, true, R, this.size);
       this.rg.d = dur;
       this.vx += vx; this.vy += vy; this.onGround = false; this.standing = null;
       this.stun = Math.max(this.stun, dur * 0.8);
@@ -352,22 +384,22 @@
     }
 
     /** Box size of the ice block (rotated). */
-    iceBox() { const a = this.ang || 0, sa = abs(Math.sin(a)), ca = abs(Math.cos(a)); return { w: ICE_W * ca + ICE_H * sa, h: 2 * (ICE_W * sa + ICE_H * ca) }; }
+    iceBox() { const a = this.ang || 0, sa = abs(Math.sin(a)), ca = abs(Math.cos(a)), z = this.size; return { w: (ICE_W * ca + ICE_H * sa) * z, h: 2 * (ICE_W * sa + ICE_H * ca) * z }; }
   }
 
   /* ------------------------------------------------------------------ */
   /* Ragdoll (verlet)                                                    */
   /* ------------------------------------------------------------------ */
 
-  function rigMake(x, y, f, vx, vy, spin, jit, head, R) {
+  function rigMake(x, y, f, vx, vy, spin, jit, head, R, s) {
     const n = head ? 11 : 10, p = [], dt = 1 / 60;
-    f = f || 1;
+    f = f || 1; s = s || 1;
     for (let i = 0; i < n; i++) {
-      const X = x + RIG_POSE[i][0] * f, Y = y + RIG_POSE[i][1];
-      const pvx = vx + spin * (Y - (y - 22)) + (R() * 2 - 1) * jit, pvy = vy - spin * (X - x) + (R() * 2 - 1) * jit;
+      const X = x + RIG_POSE[i][0] * f * s, Y = y + RIG_POSE[i][1] * s;
+      const pvx = vx + spin * (Y - (y - 22 * s)) + (R() * 2 - 1) * jit, pvy = vy - spin * (X - x) + (R() * 2 - 1) * jit;
       p.push(X, Y, X - pvx * dt, Y - pvy * dt);
     }
-    return { p, d: 1, f };
+    return { p, d: 1, f, s };
   }
 
   function rigKick(r, vx, vy, R) {
@@ -377,7 +409,7 @@
 
   /** One fixed step (1/60 s). When `e` is given the rig is pulled back to that live stickman so it stands up. */
   function rigStep(r, dt, e, scene) {
-    const p = r.p, n = p.length >> 2, g = scene.gravity * 0.714 * dt * dt;
+    const p = r.p, n = p.length >> 2, g = scene.gravity * 0.714 * dt * dt, s = r.s || 1;
     for (let j = 0; j < p.length; j += 4) {
       const x = p[j], y = p[j + 1], vx = (x - p[j + 2]) * 0.993, vy = (y - p[j + 3]) * 0.993;
       p[j + 2] = x; p[j + 3] = y; p[j] = x + vx; p[j + 1] = y + vy + g;
@@ -385,31 +417,32 @@
     let ax = 0, ay = 0, u = 0;
     if (e) {
       const t = clamp(1 - e.rag / r.d, 0, 1);
-      ax = e.x; ay = e.y - (e.onGround ? 9 + 13 * t * t : 22); u = 0.025 + 0.42 * t * t * t;
+      ax = e.x; ay = e.y - (e.onGround ? 9 + 13 * t * t : 22) * s; u = 0.025 + 0.42 * t * t * t;
       const jx = ax - p[4], jy = ay - p[5];
-      if (jx * jx + jy * jy > 3600) for (let j = 0; j < p.length; j += 4) { p[j] += jx; p[j + 1] += jy; p[j + 2] += jx; p[j + 3] += jy; }
+      if (jx * jx + jy * jy > 3600 * s * s) for (let j = 0; j < p.length; j += 4) { p[j] += jx; p[j + 1] += jy; p[j + 2] += jx; p[j + 3] += jy; }
     }
     for (let it = 0; it < 3; it++) {
       if (e) {
         p[4] += (ax - p[4]) * 0.45; p[5] += (ay - p[5]) * 0.45;
-        p[0] += (p[4] - p[0]) * u; p[1] += (p[5] - 15 - p[1]) * u;
-        if (n > 10) { p[40] += (p[0] - p[40]) * u; p[41] += (p[1] - 7.5 - p[41]) * u; }
+        p[0] += (p[4] - p[0]) * u; p[1] += (p[5] - 15 * s - p[1]) * u;
+        if (n > 10) { p[40] += (p[0] - p[40]) * u; p[41] += (p[1] - 7.5 * s - p[41]) * u; }
       }
       for (const c of RIG_LINKS) {
         if (c[0] >= n || c[1] >= n) continue;
         const a = c[0] * 4, b = c[1] * 4, dx = p[b] - p[a], dy = p[b + 1] - p[a + 1], d = Math.hypot(dx, dy) || 0.001;
-        if ((c[0] === 6 || c[0] === 3 || c[0] === 10) && d >= c[2]) continue; // soft links: only keep apart
-        const k = (d - c[2]) / d * 0.5;
+        const L = c[2] * s;
+        if ((c[0] === 6 || c[0] === 3 || c[0] === 10) && d >= L) continue; // soft links: only keep apart
+        const k = (d - L) / d * 0.5;
         p[a] += dx * k; p[a + 1] += dy * k; p[b] -= dx * k; p[b + 1] -= dy * k;
       }
     }
     for (let j = 0; j < p.length; j += 4) { // leash: limbs never stretch away from the hip
       if (j === 4) continue;
-      const dx = p[j] - p[4], dy = p[j + 1] - p[5], d = Math.hypot(dx, dy), mx = j === 40 ? 24 : j === 0 ? 16 : 30;
+      const dx = p[j] - p[4], dy = p[j + 1] - p[5], d = Math.hypot(dx, dy), mx = (j === 40 ? 24 : j === 0 ? 16 : 30) * s;
       if (d > mx) { const k = mx / d; p[j] = p[4] + dx * k; p[j + 1] = p[5] + dy * k; p[j + 2] = p[j]; p[j + 3] = p[j + 1]; }
     }
     for (let j = 0; j < p.length; j += 4) {
-      const x = p[j], y = p[j + 1], rad = j === 40 ? 7 : 2;
+      const x = p[j], y = p[j + 1], rad = (j === 40 ? 7 : 2) * s;
       if (x < 5) p[j] = 5; else if (x > scene.width - 5) p[j] = scene.width - 5;
       for (const pl of scene.platforms) {
         if (x > pl.x && x < pl.x + pl.w && y + rad > pl.y && p[j + 3] + rad <= pl.y + 7) {
@@ -453,10 +486,12 @@
 
   /** Draws the head and face. Origin = feet-space translated so head centre is at (0,-44). */
   function drawFace(ctx, e, col, time) {
-    ctx.fillStyle = '#0d1020'; ctx.lineWidth = 3; ctx.strokeStyle = col;
-    ctx.beginPath(); ctx.arc(0, -44, 7.5, 0, TAU); ctx.fill(); ctx.stroke();
+    const ink = e.eyes || inkFor(col);
+    ctx.fillStyle = col; ctx.lineWidth = 3; ctx.strokeStyle = col;
+    ctx.beginPath(); ctx.arc(0, -44, 7.5, 0, TAU); ctx.fill(); ctx.stroke(); // solid head, same colour as the body
     const T = e.mood;
     const blink = (Math.floor(time * 10 + e.id * 7) % 40) === 0;
+    col = ink;
     ctx.fillStyle = col; ctx.strokeStyle = col; ctx.lineWidth = 1.4;
     const scared = (e.bomb && e.bomb.fuse < 3) || e.scared > 0;
     if (e.stun > 0) { ctx.beginPath(); ctx.moveTo(1, -47); ctx.lineTo(4, -44); ctx.moveTo(4, -47); ctx.lineTo(1, -44); ctx.stroke(); }
@@ -469,20 +504,20 @@
     else { ctx.beginPath(); ctx.arc(3.5, -42.5, 2.2, 0.2, Math.PI - 0.2); ctx.stroke(); }
     if (T === 'clown') { ctx.fillStyle = '#ff3b3b'; ctx.beginPath(); ctx.arc(7.5, -43.5, 2.4, 0, TAU); ctx.fill(); }
     if (T === 'coward') { ctx.fillStyle = '#7dd3ff'; ctx.beginPath(); ctx.ellipse(-6, -48, 1.5, 2.4, 0, 0, TAU); ctx.fill(); }
-    if (T === 'shy') { ctx.fillStyle = '#ff8fb066'; ctx.beginPath(); ctx.arc(5, -42, 1.8, 0, TAU); ctx.fill(); }
+    if (T === 'shy') { ctx.fillStyle = '#ff5f8a99'; ctx.beginPath(); ctx.arc(5, -42, 1.8, 0, TAU); ctx.fill(); }
   }
 
   /** Ragdoll pose of a live stickman (X X eyes, hat and bomb stay on). */
   function drawRagLive(ctx, e, time) {
-    const p = e.rg.p, col = e.color;
-    ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = col; ctx.lineWidth = 3.4; rigLines(ctx, p);
+    const p = e.rg.p, col = e.color, z = e.size || 1, ink = e.eyes || inkFor(col);
+    ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = col; ctx.lineWidth = 3.4 * z; rigLines(ctx, p);
     const hx = p[40], hy = p[41], ang = Math.atan2(hy - p[1], hx - p[0]) + Math.PI / 2;
-    ctx.translate(hx, hy); ctx.rotate(ang); ctx.scale(e.rg.f || 1, 1); ctx.translate(0, 44);
-    ctx.fillStyle = '#0d1020'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(0, -44, 7.5, 0, TAU); ctx.fill(); ctx.stroke();
-    xEyes(ctx, col);
-    ctx.beginPath(); ctx.ellipse(4, -40.6, 1.5, 1.8, 0, 0, TAU); ctx.fillStyle = col; ctx.fill();
+    ctx.translate(hx, hy); ctx.rotate(ang); ctx.scale((e.rg.f || 1) * z, z); ctx.translate(0, 44);
+    ctx.fillStyle = col; ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(0, -44, 7.5, 0, TAU); ctx.fill(); ctx.stroke();
+    xEyes(ctx, ink);
+    ctx.beginPath(); ctx.ellipse(4, -40.6, 1.5, 1.8, 0, 0, TAU); ctx.fillStyle = ink; ctx.fill();
     drawHat(ctx, e.hat, col, time); ctx.restore();
-    if (e.bomb) { ctx.save(); ctx.translate(hx, hy - 15); drawBomb(ctx, e.bomb, time); ctx.restore(); }
+    if (e.bomb) { ctx.save(); ctx.translate(hx, hy - 15 * z); ctx.scale(z, z); drawBomb(ctx, e.bomb, time); ctx.restore(); }
   }
 
   function xEyes(ctx, col) {
@@ -508,7 +543,7 @@
     if (!e.onGround) { sqy = 1 + Math.min(0.12, abs(e.vy) / 5000); sqx = 1 / sqy; }
     if (e.dash > 0) { lean = 0.45; sqx = 1.15; sqy = 0.9; }
     if (e.pushA > 0) lean = Math.max(lean, 0.35);
-    ctx.save(); ctx.translate(e.x, e.y);
+    ctx.save(); ctx.translate(e.x, e.y); if (e.size && e.size !== 1) ctx.scale(e.size, e.size);
     ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.beginPath(); ctx.ellipse(0, 1, 11, 3, 0, 0, TAU); ctx.fill();
     if (e.stun > 0) ctx.rotate(Math.sin(time * 18 + e.id) * 0.25);
     ctx.scale((e.face || 1) * sqx, sqy);
@@ -560,12 +595,12 @@
 
   /** Stickman inside a tumbling ice block. */
   function drawFrozen(ctx, e, time) {
-    const b = e.iceBox();
-    ctx.save(); ctx.translate(e.x, e.y - b.h / 2); ctx.rotate(e.ang || 0);
+    const b = e.iceBox(), z = e.size || 1;
+    ctx.save(); ctx.translate(e.x, e.y - b.h / 2); ctx.rotate(e.ang || 0); ctx.scale(z, z);
     const fz = e._fz || { vx: 0, vy: 0, g: true, t: 0 };
-    const sv = [e.x, e.y, e.vx, e.vy, e.onGround, e.stun, e.land, e.dash, e.frozen];
-    e.x = 0; e.y = ICE_H - 1; e.vx = fz.vx; e.vy = fz.vy; e.onGround = fz.g; e.stun = 0; e.land = 0; e.dash = 0; e.frozen = 0;
-    try { drawStickman(ctx, e, fz.t); } finally { [e.x, e.y, e.vx, e.vy, e.onGround, e.stun, e.land, e.dash, e.frozen] = sv; }
+    const sv = [e.x, e.y, e.vx, e.vy, e.onGround, e.stun, e.land, e.dash, e.frozen, e.size];
+    e.x = 0; e.y = ICE_H - 1; e.vx = fz.vx; e.vy = fz.vy; e.onGround = fz.g; e.stun = 0; e.land = 0; e.dash = 0; e.frozen = 0; e.size = 1;
+    try { drawStickman(ctx, e, fz.t); } finally { [e.x, e.y, e.vx, e.vy, e.onGround, e.stun, e.land, e.dash, e.frozen, e.size] = sv; }
     ctx.fillStyle = 'rgba(160,220,255,0.4)'; rrect(ctx, -ICE_W, -ICE_H, ICE_W * 2, ICE_H * 2, 7); ctx.fill();
     ctx.fillStyle = 'rgba(90,170,255,0.35)'; ctx.fillRect(-ICE_W + 2, ICE_H - 9, ICE_W * 2 - 4, 6);
     ctx.fillStyle = '#ffffff66'; ctx.fillRect(-ICE_W + 5, -ICE_H + 2, ICE_W * 2 - 10, 3);
@@ -578,14 +613,15 @@
   /** Name tag, bomb countdown ring and speech bubble above a stickman. */
   function drawLabels(ctx, e) {
     ctx.textAlign = 'center';
-    let top = e.y - 74;
+    const z = e.size || 1;
+    let top = e.y - 74 * z;
     if (e.bomb) {
-      const f = Math.max(0, e.bomb.fuse), k = f / (e.bomb.max || 10), cy = e.y - 100, danger = f < 3;
+      const f = Math.max(0, e.bomb.fuse), k = f / (e.bomb.max || 10), cy = e.y - 100 * z, danger = f < 3;
       ctx.fillStyle = danger ? '#ff3b5ccc' : '#0b0d1ecc'; ctx.beginPath(); ctx.arc(e.x, cy, 15, 0, TAU); ctx.fill();
       ctx.strokeStyle = '#ffffff33'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(e.x, cy, 15, 0, TAU); ctx.stroke();
       ctx.strokeStyle = danger ? '#fff' : k < 0.5 ? '#ffb34d' : '#46e0a0'; ctx.beginPath(); ctx.arc(e.x, cy, 15, -Math.PI / 2, -Math.PI / 2 + TAU * k); ctx.stroke();
       ctx.fillStyle = '#fff'; ctx.font = 'bold ' + (danger ? 13 : 12) + 'px system-ui'; ctx.fillText(f < 3 ? f.toFixed(1) : Math.ceil(f), e.x, cy + 4.5);
-      top = e.y - 122;
+      top = cy - 22;
     }
     if (e.showName && e.name) { ctx.font = 'bold 12px system-ui'; ctx.fillStyle = e.player ? '#ffe14d' : e.color; ctx.fillText(e.name, e.x, top); top -= 16; }
     if (e.textT > 0 && e.text) {
@@ -598,13 +634,14 @@
 
   /** Detached head (after death). */
   function drawHead(ctx, d, time) {
-    ctx.save(); ctx.translate(d.x, d.y); ctx.rotate(d.a); ctx.globalAlpha = Math.min(1, d.life);
-    ctx.fillStyle = '#0d1020'; ctx.strokeStyle = d.c; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(0, 0, 7.5, 0, TAU); ctx.fill(); ctx.stroke();
-    ctx.lineWidth = 1.3; ctx.beginPath();
+    ctx.save(); ctx.translate(d.x, d.y); ctx.rotate(d.a); if (d.s && d.s !== 1) ctx.scale(d.s, d.s); ctx.globalAlpha = Math.min(1, d.life);
+    ctx.fillStyle = d.c; ctx.strokeStyle = d.c; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(0, 0, 7.5, 0, TAU); ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = d.ink || inkFor(d.c); ctx.lineWidth = 1.3; ctx.beginPath();
     ctx.moveTo(0.6, -3.2); ctx.lineTo(3.4, -0.4); ctx.moveTo(3.4, -3.2); ctx.lineTo(0.6, -0.4);
     ctx.moveTo(4.4, -3.2); ctx.lineTo(7, -0.4); ctx.moveTo(7, -3.2); ctx.lineTo(4.4, -0.4); ctx.stroke();
     ctx.beginPath(); ctx.arc(3.8, 3.4, 1.8, Math.PI + 0.3, -0.3); ctx.stroke();
     ctx.fillStyle = d.c; ctx.fillRect(-1.5, 7, 3, 3);
+    ctx.strokeStyle = d.c;
     ctx.translate(0, 44); drawHat(ctx, d.hat, d.c, time); ctx.restore(); ctx.globalAlpha = 1;
   }
 
@@ -693,7 +730,13 @@
     }
 
     _physics(e, dt) {
-      const I = e.input, A = this.audio, loud = e.player;
+      const I = e.input, A = this.audio, loud = e.player, z = e.size || 1;
+      if (e.held) { // dragged by the pointer: only timers and the ragdoll run
+        e.textT -= dt; e.stun = Math.max(e.stun, 0.1); e.onGround = false; e.standing = null; e._fs = 0;
+        I.jump = I.dash = I.push = false;
+        if (e.rg && e.rag > 0) { e.rag = Math.max(e.rag, 0.3); rigStep(e.rg, dt, e, this); }
+        return;
+      }
       e.wt += dt * Math.max(2, abs(e.vx) / 34);
       e.coyote = e.onGround ? 0.1 : e.coyote - dt;
       e.jcd -= dt; e.dashCd -= dt; e.pushCd -= dt; e.pushA -= dt; e.land -= dt; e.textT -= dt;
@@ -735,13 +778,13 @@
           if (py <= top + 3 && e.y >= top && abs(e.x - f.x) < b.w + 3) { e.y = top; e.vy = 0; e.onGround = true; e.standing = { dx: f.vx / 60 }; e.jumps = 1; break; }
         }
       }
-      const hw = e.frozen > 0 ? e.iceBox().w : 9;
+      const hw = e.frozen > 0 ? e.iceBox().w : 9 * z;
       for (const p of this.platforms) {
         if (!p.solid) continue;
-        if (e.y > p.y + 4 && e.y - 40 < p.y + p.h && e.x + hw > p.x && e.x - hw < p.x + p.w) {
+        if (e.y > p.y + 4 && e.y - 40 * z < p.y + p.h && e.x + hw > p.x && e.x - hw < p.x + p.w) {
           if (px0 + hw <= p.x + 3) { e.x = p.x - hw; if (e.vx > 0) { if (e.frozen > 0) { e.av -= Math.min(6, e.vx * 0.012); e.vx *= -0.3; } else e.vx = 0; } }
           else if (px0 - hw >= p.x + p.w - 3) { e.x = p.x + p.w + hw; if (e.vx < 0) { if (e.frozen > 0) { e.av += Math.min(6, -e.vx * 0.012); e.vx *= -0.3; } else e.vx = 0; } }
-          else if (py - 40 >= p.y + p.h - 3 && e.vy < 0) { e.vy = 0; e.y = p.y + p.h + 41; }
+          else if (py - 40 * z >= p.y + p.h - 3 && e.vy < 0) { e.vy = 0; e.y = p.y + p.h + 41 * z; }
           else { e.y = p.y; e.vy = 0; e.onGround = true; e.standing = p; }
         }
       }
@@ -784,12 +827,14 @@
         for (const o of this.sticks) {
           if (o === e || !o.alive) continue;
           const dx = o.x - e.x, dy = o.y - e.y;
-          if (abs(dy) > 50 || dx * e.face < -10) continue;
+          const z = Math.max(e.size || 1, o.size || 1);
+          if (abs(dy) > 50 * z || dx * e.face < -10) continue;
           const d = abs(dx);
-          if (d < this.pushRange + (e.dash > 0 ? 30 : 0) && d < bd) { bd = d; best = o; }
+          if (d < this.pushRange * z + (e.dash > 0 ? 30 : 0) && d < bd) { bd = d; best = o; }
         }
         if (!best) { if (this.audio) this.audio.play('dash', { vol: 0.2, x: e.x, rate: 1.4 }); continue; }
-        this.shove(best, e.face * this.pushPower, -260, e);
+        const ratio = clamp((e.size || 1) / (best.size || 1), 0.4, 2.5); // big pushes small harder
+        this.shove(best, e.face * this.pushPower * ratio, -260 * Math.sqrt(ratio), e);
       }
     }
 
@@ -806,8 +851,9 @@
       if (o.frozen > 0) { o.vx += vx * 0.8; o.vy += vy * 0.6; o.av += sgn(vx) * 3; return; }
       o.ragdoll(o.player ? 0.65 : 1.15, vx, vy);
       if (o.bomb) o.scared = 1;
-      this.splat(o.x, o.y - 28, o.color, 6, sgn(vx), 260);
-      this.sparks(o.x, o.y - 30, 6, '#fff', 260);
+      const z = o.size || 1;
+      this.splat(o.x, o.y - 28 * z, o.color, 6, sgn(vx), 260);
+      this.sparks(o.x, o.y - 30 * z, 6, '#fff', 260);
       const A = this.audio;
       if (A) {
         A.slap(o.x);
@@ -831,7 +877,7 @@
       const dead = [];
       for (const e of this.sticks) {
         if (!e.alive) continue;
-        const dx = e.x - x, dy = (e.y - 25) - y, d = Math.hypot(dx, dy);
+        const dx = e.x - x, dy = (e.y - 25 * (e.size || 1)) - y, d = Math.hypot(dx, dy) / Math.sqrt(e.size || 1);
         if (d > radius) continue;
         const k = 1 - d / radius, dir = sgn(dx) || 1;
         if (d < killR && o.kill !== false && !(e.shield > 0)) { dead.push(e); this._kill(e, dir * power * 0.6, -power * 0.7, { boom: true }); continue; }
@@ -850,12 +896,13 @@
       e.alive = false; e.bomb = null;
       const A = this.audio;
       if (!opt.fell) {
-        const rg = rigMake(e.x, e.y, e.face, e.vx * 0.5 + vx, e.vy * 0.3 + vy, this.r(-9, 9), 260, false, this.random);
-        this.corpses.push({ rg, c: e.color, life: opt.life || 6 });
+        const z = e.size || 1;
+        const rg = rigMake(e.x, e.y, e.face, e.vx * 0.5 + vx, e.vy * 0.3 + vy, this.r(-9, 9) / z, 260, false, this.random, z);
+        this.corpses.push({ rg, c: e.color, life: opt.life || 6, s: z });
         if (this.corpses.length > 36) this.corpses.shift();
-        this.heads.push({ x: e.x, y: e.y - 44, vx: vx * 0.6 + this.r(-120, 120), vy: Math.min(-350, vy * 0.9) - this.r(0, 200), a: 0, av: this.r(-12, 12), life: opt.headLife || 8, kc: 0.3, c: e.color, hat: e.hat });
-        this.splat(e.x, e.y - 30, e.color, 16, sgn(vx), 420);
-        this.sparks(e.x, e.y - 30, 10, e.color, 380);
+        this.heads.push({ s: z, ink: e.eyes || null, x: e.x, y: e.y - 44 * z, vx: vx * 0.6 + this.r(-120, 120), vy: Math.min(-350, vy * 0.9) - this.r(0, 200), a: 0, av: this.r(-12, 12), life: opt.headLife || 8, kc: 0.3, c: e.color, hat: e.hat });
+        this.splat(e.x, e.y - 30 * z, e.color, Math.round(16 * Math.sqrt(z)), sgn(vx), 420);
+        this.sparks(e.x, e.y - 30 * z, 10, e.color, 380);
         if (A) { if (!A.meme(e.player ? 'mfah' : ['mfah', 'mlong'], { x: e.x, chance: e.player ? 1 : 0.35, delay: e.player ? 0.35 : 0.25 })) A.die(e.x); }
       } else if (A) A.splat(e.x);
       if (this.onDeath) this.onDeath(e, opt);
@@ -870,9 +917,10 @@
         const ox = d.x, oy = d.y;
         d.x += d.vx * dt; d.y += d.vy * dt;
         let g = false;
+        const hr = 7.5 * (d.s || 1);
         for (const p of this.platforms) {
-          if (d.vy >= 0 && d.x > p.x - 3 && d.x < p.x + p.w + 3 && oy + 7.5 <= p.y + 5 && d.y + 7.5 >= p.y) {
-            d.y = p.y - 7.5;
+          if (d.vy >= 0 && d.x > p.x - 3 && d.x < p.x + p.w + 3 && oy + hr <= p.y + 5 && d.y + hr >= p.y) {
+            d.y = p.y - hr;
             if (d.vy > 240) { d.vy *= -0.45; d.vx *= 0.85; if (d.vy < -180 && this.audio) this.audio.play('land', { vol: 0.25, x: d.x, gap: 0.12, rate: 1.6 }); } else d.vy = 0;
             d.x += p.dx || 0; g = true; break;
           }
@@ -883,12 +931,12 @@
           }
         }
         if (d.x < 10) { d.x = 10; d.vx = abs(d.vx) * 0.5; } if (d.x > this.width - 10) { d.x = this.width - 10; d.vx = -abs(d.vx) * 0.5; }
-        if (g) { d.vx *= Math.max(0, 1 - 1.1 * dt); d.av = d.vx / 7.5; } else d.av *= 1 - 0.3 * dt;
+        if (g) { d.vx *= Math.max(0, 1 - 1.1 * dt); d.av = d.vx / hr; } else d.av *= 1 - 0.3 * dt;
         d.a += d.av * dt;
         if (d.kc <= 0) for (const e of this.sticks) { // kick the head by running into it
           if (!e.alive || e.frozen > 0) continue;
-          const dx = d.x - e.x, dy = d.y - (e.y - 10);
-          if (abs(dx) < 15 && abs(dy) < 17 && (abs(e.vx) > 40 || e.dash > 0)) {
+          const ez = e.size || 1, dx = d.x - e.x, dy = d.y - (e.y - 10 * ez);
+          if (abs(dx) < 8 * ez + hr && abs(dy) < 10 * ez + hr && (abs(e.vx) > 40 || e.dash > 0)) {
             const dir = sgn(dx) || e.face || 1;
             d.vx = dir * (240 + abs(e.vx) * 1.15); d.vy = -300 - abs(e.vx) * 0.7 - (e.dash > 0 ? 250 : 0); d.kc = 0.25; d.life = Math.max(d.life, 4);
             if (this.audio) { this.audio.play('slap', { vol: e.player ? 0.35 : 0.15, x: d.x, gap: 0.1 }); if (e.player) this.audio.meme('mshort', { x: d.x, chance: 0.35 }); }
@@ -980,8 +1028,8 @@
       ctx.globalAlpha = 1; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
       for (const r of this.corpses) {
         const p = r.rg.p;
-        ctx.globalAlpha = Math.min(1, r.life); ctx.strokeStyle = r.c; ctx.lineWidth = 3.4; rigLines(ctx, p);
-        if (this.splatter) { ctx.fillStyle = r.c; ctx.beginPath(); ctx.arc(p[0], p[1], 3.2, 0, TAU); ctx.fill(); }
+        ctx.globalAlpha = Math.min(1, r.life); ctx.strokeStyle = r.c; ctx.lineWidth = 3.4 * (r.s || 1); rigLines(ctx, p);
+        if (this.splatter) { ctx.fillStyle = r.c; ctx.beginPath(); ctx.arc(p[0], p[1], 3.2 * (r.s || 1), 0, TAU); ctx.fill(); }
       }
       ctx.globalAlpha = 1;
       for (const d of this.heads) drawHead(ctx, d, t);
@@ -1103,10 +1151,10 @@
   }
 
   return {
-    version: '1.0.0',
+    version: '1.1.0',
     rng, HATS, FACES, SOUNDS, DEFAULTS,
     Stickman, Scene, Audio, Camera, Input, fitCanvas,
-    drawStickman, drawHat, drawLabels, drawHead, drawFrozen,
+    drawStickman, drawHat, drawLabels, drawHead, drawFrozen, inkFor,
     /** Low-level ragdoll access for custom use. */
     ragdoll: { make: rigMake, kick: rigKick, step: rigStep, lines: rigLines },
   };
